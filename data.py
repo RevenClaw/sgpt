@@ -19,6 +19,15 @@ n = int(0.9 * len(data))
 train = data[:n]
 val = data[n:]
 
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+def get_batch(split, batch_size, block_size):
+    d = train if split == "train" else val
+    ix = torch.randint(len(d) - block_size, (batch_size,))
+    x = torch.stack([d[i : i + block_size] for i in ix])
+    y = torch.stack([d[i + 1 : i + block_size + 1] for i in ix])
+    return x.to(device), y.to(device)
+
 if __name__ == "__main__":
     print("vocab size:", vocab_size)
     print("vocab:", repr("".join(chars)))
@@ -28,3 +37,14 @@ if __name__ == "__main__":
     print("decode:", decode(encode("hii there")))
     assert decode(encode("hello there")) == "hello there"
     print("train/val:", len(train), len(val))
+    torch.manual_seed(1337)
+    xb, yb = get_batch("train", batch_size=4, block_size=8)
+    print("device:", xb.device)
+    print("x:", xb.shape, "\n", xb)
+    print("y:", yb.shape, "\n", yb)
+
+    print("\nThe 8 examples hidden in row 0:")
+    for t in range(8):
+        context = xb[0, : t + 1].tolist()
+        target = yb[0, t].item()
+        print(f"  {decode(context)!r:12} -> {decode([target])!r}")
