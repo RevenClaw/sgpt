@@ -1,0 +1,87 @@
+import torch
+import torch.nn as nn
+from torch.nn import functional as F
+
+class Head(nn.Module):
+    #self-attntion head
+    def __init__(self, n_embd, head_size, block_size, dropout=0.0):
+        super().__init__()
+        self.key = nn.Linear(n_embd, head_size, bias=False)
+        self.query = nn.Linear(n_embd, head_size, bias=False)
+        self.value = nn.Linear(n_embd, head_size, bias=False)
+        self.register_buffer("tril", torch.tril(torch.ones(block_size, block_size)))
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        B,T,C = x.shape
+        k = self.key(x)
+        q = self.query(x)
+        wei = q @ k.transpose(-2,-1) * k.shape[-1] ** -0.5
+        wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf'))
+        wei = F.softmax(wei, dim=-1)
+        wei = self.dropout(wei)
+        v = self.value(x)
+        out = wei @ v
+        return out
+
+class SingleHeadLM(nn.Module):
+    """Token + position embeddings -> one self-attention head -> scores for the next token."""
+
+    def __init__(self, vocab_size, n_embd, block_size):
+        super().__init__()
+        self.block_size = block_size
+        self.token_emb = nn.Embedding(vocab_size, n_embd)   # what the token is
+        self.pos_emb = nn.Embedding(block_size, n_embd)     # where it is in the chunk
+        self.sa_head = Head(n_embd, n_embd, block_size)     # one head, head_size = n_embd
+        self.lm_head = nn.Linear(n_embd, vocab_size)        # vector -> 65 scores
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        tok = self.token_emb(idx)                                   # (B, T, C)
+        pos = self.pos_emb(torch.arange(T, device=idx.device))      # (T, C)
+        x = tok + pos                                               # (B, T, C)  broadcast over B
+        x = self.sa_head(x)                                         # (B, T, C)  tokens look at the past
+        logits = self.lm_head(x)                                    # (B, T, vocab_size)
+
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens):
+        for _ in range(max_new_tokens):
+            idx_cond = idx[:, -self.block_size:]        # pos_emb only has block_size rows
+            logits, _ = self(idx_cond)
+            probs = F.softmax(logits[:, -1, :], dim=-1)
+            next_id = torch.multinomial(probs, num_samples=1)
+            idx = torch.cat([idx, next_id], dim=1)
+        return idx
+
+class BigramLM(nn.Module):
+    def __init__(self, vocab_size):
+        super().__init__()
+        # row i = logits (scores) for the character that follows character i
+        self.token_emb = nn.Embedding(vocab_size, vocab_size)
+
+    def forward(self, idx, targets=None):
+        # idx: (B, T) token ids
+        logits = self.token_emb(idx)                 # (B, T, C)  C = vocab_size
+
+        loss = None
+        if targets is not None:
+            B, T, C = logits.shape
+            # cross_entropy wants (N, C) scores and (N,) targets, so flatten B and T together
+            loss = F.cross_entropy(logits.view(B * T, C), targets.view(B * T))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens):
+        # idx: (B, T) starting context; we append one token at a time
+        for _ in range(max_new_tokens):
+            logits, _ = self(idx)                    # (B, T, C)
+            logits = logits[:, -1, :]                # only the last position: (B, C)
+            probs = F.softmax(logits, dim=-1)        # scores -> probabilities
+            next_id = torch.multinomial(probs, num_samples=1)   # sample one: (B, 1)
+            idx = torch.cat([idx, next_id], dim=1)   # append: (B, T+1)bec
+        return idx

@@ -267,7 +267,10 @@ is to average all previous token vectors. You can compute that as **one matrix m
    xbow3 = wei @ x
    ```
 
-**Check:** `torch.allclose(xbow, xbow2)` and `torch.allclose(xbow, xbow3)` are both `True`. Print
+**Check:** `torch.allclose(xbow, xbow2, atol=1e-6)` and `torch.allclose(xbow, xbow3, atol=1e-6)` are both `True`.
+(Use `atol=1e-6`: the loop and the matmul add the numbers in a different order, so float32 rounding
+differs by about 1e-8. With the default tolerance, values near 0 can fail even though the code is correct.
+Never compare floats with `==`.) Print
 `wei` and confirm it's lower-triangular with rows summing to 1.
 
 **Think:** version 3 is the key one. Right now `wei` starts as zeros, so every token weighs every
