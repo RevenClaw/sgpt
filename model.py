@@ -24,6 +24,25 @@ class Head(nn.Module):
         out = wei @ v
         return out
 
+class MultiHeadAttention(nn.Module):
+    """Several attention heads in parallel; outputs concatenated and projected."""
+
+    def __init__(self, n_embd, n_head, block_size, dropout=0.0):
+        super().__init__()
+        assert n_embd % n_head == 0, "n_embd must be divisible by n_head"
+        head_size = n_embd // n_head
+        self.heads = nn.ModuleList(
+            [Head(n_embd, head_size, block_size, dropout) for _ in range(n_head)]
+        )
+        self.proj = nn.Linear(n_embd, n_embd)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        # each head: (B, T, head_size); concatenated on the last dim: (B, T, n_embd)
+        out = torch.cat([h(x) for h in self.heads], dim=-1)
+        out = self.dropout(self.proj(out))   # (B, T, n_embd)
+        return out
+
 class SingleHeadLM(nn.Module):
     """Token + position embeddings -> one self-attention head -> scores for the next token."""
 
@@ -56,6 +75,34 @@ class SingleHeadLM(nn.Module):
             probs = F.softmax(logits[:, -1, :], dim=-1)
             next_id = torch.multinomial(probs, num_samples=1)
             idx = torch.cat([idx, next_id], dim=1)
+        return idx
+
+
+class MultiHeadLM(nn.Module):
+    def __init__(self, vocab_size, n_embd, n_head, block_size):
+        super().__init__()
+        self.block_size = block_size
+        self.token_emb = nn.Embedding(vocab_size, n_embd)
+        self.pos_emb = nn.Embedding(block_size, n_embd)
+        self.sa_heads = MultiHeadAttention(n_embd, n_head, block_size)
+        self.lm_head = nn.Linear(n_embd, vocab_size)
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        x = self.token_emb(idx) + self.pos_emb(torch.arange(T, device=idx.device))  # (B,T,C)
+        x = self.sa_heads(x)                                                       # (B,T,C)
+        logits = self.lm_head(x)                                                   # (B,T,vocab)
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens):
+        for _ in range(max_new_tokens):
+            logits, _ = self(idx[:, -self.block_size:])
+            probs = F.softmax(logits[:, -1, :], dim=-1)
+            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
         return idx
 
 class BigramLM(nn.Module):
