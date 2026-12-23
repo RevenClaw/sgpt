@@ -113,4 +113,70 @@ logits, loss = m(idx, targets)
 assert logits.shape == (2, 8, 65), logits.shape
 print(f"MultiHeadFFLM: ok, initial loss {loss.item():.3f}")
 
+
+# ---------------- 5. Block + BlocksLM ----------------
+from model import Block, BlocksLM
+
+print("\n=== Block ===")
+blk = Block(n_embd=32, n_head=4, block_size=8)
+out = blk(x)
+assert out.shape == (2, 8, 32), out.shape
+print("Block: shape ok:", out.shape)
+check_causal(blk, x, "Block")
+
+# LayerNorm: any input scale -> each token has mean 0, variance 1
+ln = torch.nn.LayerNorm(32)
+y = ln(torch.randn(2, 8, 32) * 10 + 5)          # wildly scaled input
+assert y.mean(-1).abs().max() < 1e-5
+assert torch.allclose(y.var(-1, unbiased=False), torch.ones(2, 8), atol=1e-3)
+print(f"LayerNorm: per-token mean {y.mean(-1).abs().max():.1e}, var {y.var(-1, unbiased=False).mean():.3f}")
+
+print("\n=== BlocksLM ===")
+m = BlocksLM(65, n_embd=32, n_head=4, n_layer=4, block_size=8)
+logits, loss = m(idx, targets)
+assert logits.shape == (2, 8, 65), logits.shape
+assert len(m.blocks) == 4
+assert not torch.equal(m.blocks[0].ffwd.net[0].weight, m.blocks[1].ffwd.net[0].weight)  # separate weights per block
+n = sum(p.numel() for p in m.parameters())
+print(f"BlocksLM: ok, 4 blocks with separate weights, {n:,} params, initial loss {loss.item():.3f}")
+
+gen = m.generate(torch.zeros((1, 1), dtype=torch.long), max_new_tokens=20)
+assert gen.shape == (1, 21)
+print("BlocksLM: generate ok")
+
+
+# ---------------- 6. GPT ----------------
+from model import GPT
+
+print("\n=== GPT ===")
+gpt = GPT(65, n_embd=32, n_head=4, n_layer=4, block_size=8, dropout=0.1)
+logits, loss = gpt(idx, targets)
+assert logits.shape == (2, 8, 65), logits.shape
+print(f"GPT: ok, {sum(p.numel() for p in gpt.parameters()):,} params")
+
+# dropout: train mode is random, eval mode is deterministic
+gpt.train()
+assert not torch.equal(gpt(idx)[0], gpt(idx)[0]), "train mode should be random (dropout)"
+gpt.eval()
+assert torch.equal(gpt(idx)[0], gpt(idx)[0]), "eval mode should be deterministic"
+print("GPT: dropout active in train(), off in eval()")
+
+# temperature: generation runs at different temperatures
+for temp in (0.5, 1.0, 1.5):
+    assert gpt.generate(torch.zeros((1, 1), dtype=torch.long), 10, temperature=temp).shape == (1, 11)
+print("GPT: generate with temperature ok")
+
+# overfit one batch: a correct model must be able to memorize it
+gpt = GPT(65, n_embd=32, n_head=4, n_layer=2, block_size=8, dropout=0.0)
+opt = torch.optim.AdamW(gpt.parameters(), lr=3e-3)
+xb = torch.randint(0, 65, (4, 8))
+yb = torch.randint(0, 65, (4, 8))
+for i in range(300):
+    _, loss = gpt(xb, yb)
+    opt.zero_grad(set_to_none=True)
+    loss.backward()
+    opt.step()
+print(f"GPT: overfit one batch → loss {loss.item():.4f}")
+assert loss.item() < 0.1, "model failed to memorize a single batch: something is broken"
+
 print("\nALL TESTS PASSED")

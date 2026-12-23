@@ -57,6 +57,21 @@ class FeedForward(nn.Module):
     def forward(self, x):
         return self.net(x)
 
+class Block(nn.Module):
+    """Transformer block: communication (attention) then computation (FFN), each with pre-norm + residual."""
+
+    def __init__(self, n_embd, n_head, block_size, dropout=0.0):
+        super().__init__()
+        self.sa = MultiHeadAttention(n_embd, n_head, block_size, dropout)
+        self.ffwd = FeedForward(n_embd, dropout)
+        self.ln1 = nn.LayerNorm(n_embd)
+        self.ln2 = nn.LayerNorm(n_embd)
+
+    def forward(self, x):
+        x = x + self.sa(self.ln1(x))     # tokens communicate, result ADDED to the stream
+        x = x + self.ffwd(self.ln2(x))   # each token computes, result ADDED to the stream
+        return x
+
 class SingleHeadLM(nn.Module):
     """Token + position embeddings -> one self-attention head -> scores for the next token."""
 
@@ -147,6 +162,78 @@ class MultiHeadFFLM(nn.Module):
             probs = F.softmax(logits[:, -1, :], dim=-1)
             idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
         return idx
+
+class BlocksLM(nn.Module):
+    def __init__(self, vocab_size, n_embd, n_head, n_layer, block_size):
+        super().__init__()
+        self.block_size = block_size
+        self.token_emb = nn.Embedding(vocab_size, n_embd)
+        self.pos_emb = nn.Embedding(block_size, n_embd)
+        self.blocks = nn.Sequential(*[Block(n_embd, n_head, block_size) for _ in range(n_layer)])
+        self.ln_f = nn.LayerNorm(n_embd)                 # final norm before the output layer
+        self.lm_head = nn.Linear(n_embd, vocab_size)
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        x = self.token_emb(idx) + self.pos_emb(torch.arange(T, device=idx.device))  # (B,T,C)
+        x = self.blocks(x)                                                         # (B,T,C)
+        x = self.ln_f(x)                                                           # (B,T,C)
+        logits = self.lm_head(x)                                                   # (B,T,vocab)
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens):
+        for _ in range(max_new_tokens):
+            logits, _ = self(idx[:, -self.block_size:])
+            probs = F.softmax(logits[:, -1, :], dim=-1)
+            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
+        return idx
+
+
+class GPT(nn.Module):
+    """Full decoder-only transformer: embeddings -> n_layer blocks -> final norm -> lm_head."""
+
+    def __init__(self, vocab_size, n_embd, n_head, n_layer, block_size, dropout=0.0):
+        super().__init__()
+        self.block_size = block_size
+        self.token_emb = nn.Embedding(vocab_size, n_embd)
+        self.pos_emb = nn.Embedding(block_size, n_embd)
+        self.drop = nn.Dropout(dropout)
+        self.blocks = nn.Sequential(
+            *[Block(n_embd, n_head, block_size, dropout) for _ in range(n_layer)]
+        )
+        self.ln_f = nn.LayerNorm(n_embd)
+        self.lm_head = nn.Linear(n_embd, vocab_size)
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        assert T <= self.block_size, f"sequence length {T} > block_size {self.block_size}"
+        tok = self.token_emb(idx)                                   # (B,T,C)
+        pos = self.pos_emb(torch.arange(T, device=idx.device))      # (T,C)
+        x = self.drop(tok + pos)                                    # (B,T,C)
+        x = self.blocks(x)                                          # (B,T,C)
+        x = self.ln_f(x)                                            # (B,T,C)
+        logits = self.lm_head(x)                                    # (B,T,vocab)
+
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens, temperature=1.0):
+        for _ in range(max_new_tokens):
+            idx_cond = idx[:, -self.block_size:]                    # crop to the context window
+            logits, _ = self(idx_cond)
+            logits = logits[:, -1, :] / temperature                 # last position, scaled
+            probs = F.softmax(logits, dim=-1)
+            next_id = torch.multinomial(probs, num_samples=1)
+            idx = torch.cat([idx, next_id], dim=1)
+        return idx
+
 
 class BigramLM(nn.Module):
     def __init__(self, vocab_size):
