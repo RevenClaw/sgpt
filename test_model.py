@@ -86,4 +86,31 @@ gen = model.generate(torch.zeros((1, 1), dtype=torch.long), max_new_tokens=20)
 assert gen.shape == (1, 21), gen.shape           # longer than block_size → tests cropping
 print("LM: generate ok (cropping past block_size works)")
 
+
+# ---------------- 4. FeedForward ----------------
+from model import FeedForward, MultiHeadFFLM
+
+print("\n=== FeedForward ===")
+ff = FeedForward(n_embd=32)
+out = ff(x)
+assert out.shape == (2, 8, 32), out.shape
+print("FF: shape ok:", out.shape)
+
+# per-token: changing token 5 must change ONLY output 5 (unlike attention, which also changes 6, 7)
+x2 = x.clone()
+x2[:, 5] = torch.randn(32)
+out2 = ff(x2)
+changed = [(out[:, t] - out2[:, t]).abs().max().item() > 1e-6 for t in range(8)]
+assert changed == [False] * 5 + [True] + [False] * 2, changed
+print("FF: processes each token independently")
+
+n_params = sum(p.numel() for p in ff.parameters())
+assert n_params == (32 * 128 + 128) + (128 * 32 + 32), n_params   # 4224 + 4128
+print("FF: params =", n_params)
+
+m = MultiHeadFFLM(65, n_embd=32, n_head=4, block_size=8)
+logits, loss = m(idx, targets)
+assert logits.shape == (2, 8, 65), logits.shape
+print(f"MultiHeadFFLM: ok, initial loss {loss.item():.3f}")
+
 print("\nALL TESTS PASSED")

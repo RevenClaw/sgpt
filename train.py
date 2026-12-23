@@ -1,6 +1,6 @@
 import torch
 from data import get_batch, vocab_size, decode, device
-from model import BigramLM, SingleHeadLM, MultiHeadLM
+from model import BigramLM, SingleHeadLM, MultiHeadLM, MultiHeadFFLM
 
 # ---- hyperparameters ----
 batch_size = 32
@@ -11,7 +11,7 @@ eval_iters = 200
 learning_rate = 1e-3
 n_embd = 32
 n_head = 4
-model_type = "multihead"   # "bigram" | "singlehead" | "multihead"
+model_type = "multihead_ff"   # "bigram" | "singlehead" | "multihead" | "multihead_ff"
 # -------------------------
 
 torch.manual_seed(1337)
@@ -22,6 +22,8 @@ elif model_type == "singlehead":
     model = SingleHeadLM(vocab_size, n_embd, block_size)
 elif model_type == "multihead":
     model = MultiHeadLM(vocab_size, n_embd, n_head, block_size)
+elif model_type == "multihead_ff":
+    model = MultiHeadFFLM(vocab_size, n_embd, n_head, block_size)
 else:
     raise ValueError(f"unknown model_type {model_type}")
 model = model.to(device)

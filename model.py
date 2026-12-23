@@ -43,6 +43,20 @@ class MultiHeadAttention(nn.Module):
         out = self.dropout(self.proj(out))   # (B, T, n_embd)
         return out
 
+class FeedForward(nn.Module):
+    "Per token MLP for processing attended tokens"
+
+    def __init__(self, n_embd, dropout=0.0):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_embd, 4 * n_embd),
+            nn.ReLU(),
+            nn.Linear(4 * n_embd, n_embd),
+            nn.Dropout(dropout),
+        )
+    def forward(self, x):
+        return self.net(x)
+
 class SingleHeadLM(nn.Module):
     """Token + position embeddings -> one self-attention head -> scores for the next token."""
 
@@ -91,6 +105,35 @@ class MultiHeadLM(nn.Module):
         B, T = idx.shape
         x = self.token_emb(idx) + self.pos_emb(torch.arange(T, device=idx.device))  # (B,T,C)
         x = self.sa_heads(x)                                                       # (B,T,C)
+        logits = self.lm_head(x)                                                   # (B,T,vocab)
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens):
+        for _ in range(max_new_tokens):
+            logits, _ = self(idx[:, -self.block_size:])
+            probs = F.softmax(logits[:, -1, :], dim=-1)
+            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
+        return idx
+
+class MultiHeadFFLM(nn.Module):
+    def __init__(self, vocab_size, n_embd, n_head, block_size):
+        super().__init__()
+        self.block_size = block_size
+        self.token_emb = nn.Embedding(vocab_size, n_embd)
+        self.pos_emb = nn.Embedding(block_size, n_embd)
+        self.sa_heads = MultiHeadAttention(n_embd, n_head, block_size)
+        self.ffwd = FeedForward(n_embd)                                 # NEW
+        self.lm_head = nn.Linear(n_embd, vocab_size)
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        x = self.token_emb(idx) + self.pos_emb(torch.arange(T, device=idx.device))  # (B,T,C)
+        x = self.sa_heads(x)      # communicate                                    (B,T,C)
+        x = self.ffwd(x)          # compute                                        (B,T,C)  NEW
         logits = self.lm_head(x)                                                   # (B,T,vocab)
         loss = None
         if targets is not None:
